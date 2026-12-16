@@ -36,7 +36,8 @@ h2{font-size:15px;margin:26px 0 10px;color:var(--muted);font-weight:600;text-tra
 .sec{text-align:left;display:block;width:100%}
 .sec b{display:block;font-size:15px;margin-bottom:4px}
 .sec small{color:var(--muted)}
-.parts{margin-top:12px}
+.parts{margin-top:10px}
+label.chk.only{display:flex;margin-top:12px;cursor:pointer}
 .parts .btn.done{border-color:var(--ok);background:var(--ok-soft)}
 .parts .btn small{font-size:12px}
 .bar{height:5px;background:var(--line);border-radius:3px;margin-top:10px;overflow:hidden;display:flex}
@@ -225,7 +226,7 @@ const fmtEx = t => esc(t).replace(/`([^`]+)`/g, '<code>$1</code>');
 
 // ---------- home ----------
 let session = null;
-let homeOpts = Object.assign({n: 30, secs: DATA.map(s => s.id), shuf: false, shufOpt: true, newRnd: false, newSec: false}, store.get('homeOpts', {}));
+let homeOpts = Object.assign({n: 30, secs: DATA.map(s => s.id), shuf: false, shufOpt: true, newRnd: false, newSecs: {}}, store.get('homeOpts', {}));
 
 function secStats(sec){
   let ok = 0, bad = 0;
@@ -244,10 +245,11 @@ function chunksOf(sec){
 }
 function startSec(id, ci){
   const s = DATA.find(x => x.id === id), chunks = chunksOf(s), ch = chunks[ci];
+  const only = !!homeOpts.newSecs[id];
   let list = (ch ? s.questions.slice(ch[0], ch[1]) : s.questions).map(q => BY_ID[q.id]);
-  if (homeOpts.newSec) { list = list.filter(q => !stats[q.id]); if (!list.length) return alert((ch ? `Câu ${ch[0] + 1}–${ch[1]} của phần này` : 'Phần này') + ' không còn câu nào chưa làm.'); }
+  if (only) { list = list.filter(q => !stats[q.id]); if (!list.length) return alert((ch ? `Câu ${ch[0] + 1}–${ch[1]} của phần này` : 'Phần này') + ' không còn câu nào chưa làm.'); }
   const next = ch && ci + 1 < chunks.length ? {label: `Làm tiếp câu ${chunks[ci + 1][0] + 1}–${chunks[ci + 1][1]} →`, go: () => startSec(id, ci + 1)} : null;
-  start(homeOpts.shuf ? shuffle(list) : list, s.title + (ch ? ` · câu ${ch[0] + 1}–${ch[1]}` : '') + (homeOpts.newSec ? ' · chưa làm' : ''), homeOpts.shufOpt, next);
+  start(homeOpts.shuf ? shuffle(list) : list, s.title + (ch ? ` · câu ${ch[0] + 1}–${ch[1]}` : '') + (only ? ' · chưa làm' : ''), homeOpts.shufOpt, next);
 }
 
 function renderHome(){
@@ -280,14 +282,14 @@ function renderHome(){
     <div class="row" style="margin-bottom:10px;gap:18px">
       <label class="chk"><input type="checkbox" id="shufChk" ${homeOpts.shuf ? 'checked' : ''}> Xáo trộn thứ tự câu</label>
       <label class="chk"><input type="checkbox" id="shufOptChk" ${homeOpts.shufOpt ? 'checked' : ''}> Đảo thứ tự đáp án</label>
-      <label class="chk"><input type="checkbox" id="newSecChk" ${homeOpts.newSec ? 'checked' : ''}> Chỉ làm câu chưa làm</label>
     </div>
     <div class="grid">${DATA.map((s, i) => { const st = secStats(s); return `
       <div class="card sec">
         <small>Phần ${i + 1}</small><b>${esc(s.title)}</b>
         <small>${st.total} câu · đúng ${st.ok} · sai ${st.bad} · chưa làm ${st.left}</small>
         <div class="bar"><i style="width:${st.ok / st.total * 100}%;background:var(--ok)"></i><i style="width:${st.bad / st.total * 100}%;background:var(--bad)"></i></div>
-      <div class="row chips parts">
+      <label class="chk only"><input type="checkbox" data-newsec="${s.id}" ${homeOpts.newSecs[s.id] ? 'checked' : ''}> Chỉ làm câu chưa làm (còn ${st.left})</label>
+        <div class="row chips parts">
           <button class="btn" data-sec="${s.id}" data-ci="-1">Tất cả ${st.total} câu</button>
           ${chunksOf(s).map(([a, b], ci) => { const d = s.questions.slice(a, b).filter(q => stats[q.id]).length;
             return `<button class="btn ${d === b - a ? 'done' : ''}" data-sec="${s.id}" data-ci="${ci}" title="Đã làm ${d}/${b - a} câu">${a + 1}–${b}${d === b - a ? ' ✓' : d ? ` <small>${d}/${b - a}</small>` : ''}</button>`; }).join('')}
@@ -303,7 +305,7 @@ function renderHome(){
     homeOpts.secs = homeOpts.secs.includes(s) ? homeOpts.secs.filter(x => x !== s) : [...homeOpts.secs, s];
     e.target.classList.toggle('on'); saveOpts(); rndCnt(); };
   $('#newRndChk').onchange = e => { homeOpts.newRnd = e.target.checked; saveOpts(); };
-  $('#newSecChk').onchange = e => { homeOpts.newSec = e.target.checked; saveOpts(); };
+  app.querySelectorAll('[data-newsec]').forEach(c => c.onchange = () => { homeOpts.newSecs[c.dataset.newsec] = c.checked; saveOpts(); });
   $('#nChips').onclick = e => { if (e.target.dataset.n == null) return; homeOpts.n = +e.target.dataset.n; saveOpts();
     [...e.currentTarget.children].forEach(b => b.classList.toggle('on', b === e.target)); };
   $('#shufChk').onchange = e => { homeOpts.shuf = e.target.checked; saveOpts(); };

@@ -36,6 +36,9 @@ h2{font-size:15px;margin:26px 0 10px;color:var(--muted);font-weight:600;text-tra
 .sec{text-align:left;display:block;width:100%}
 .sec b{display:block;font-size:15px;margin-bottom:4px}
 .sec small{color:var(--muted)}
+.parts{margin-top:12px}
+.parts .btn.done{border-color:var(--ok);background:var(--ok-soft)}
+.parts .btn small{font-size:12px}
 .bar{height:5px;background:var(--line);border-radius:3px;margin-top:10px;overflow:hidden;display:flex}
 .bar i{display:block;height:100%}
 .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
@@ -230,6 +233,23 @@ function secStats(sec){
   return {ok, bad, total: sec.questions.length, left: sec.questions.length - ok - bad};
 }
 
+// Sections are long, so each one is also offered in fixed groups of 50 (by library order).
+// A short tail (< 15 questions) is folded into the previous group.
+const CHUNK = 50;
+function chunksOf(sec){
+  const n = sec.questions.length, out = [];
+  for (let a = 0; a < n; a += CHUNK) out.push([a, Math.min(a + CHUNK, n)]);
+  if (out.length > 1 && n - out[out.length - 1][0] < 15) { out.pop(); out[out.length - 1][1] = n; }
+  return out.length > 1 ? out : [];
+}
+function startSec(id, ci){
+  const s = DATA.find(x => x.id === id), chunks = chunksOf(s), ch = chunks[ci];
+  let list = (ch ? s.questions.slice(ch[0], ch[1]) : s.questions).map(q => BY_ID[q.id]);
+  if (homeOpts.newSec) { list = list.filter(q => !stats[q.id]); if (!list.length) return alert((ch ? `Câu ${ch[0] + 1}–${ch[1]} của phần này` : 'Phần này') + ' không còn câu nào chưa làm.'); }
+  const next = ch && ci + 1 < chunks.length ? {label: `Làm tiếp câu ${chunks[ci + 1][0] + 1}–${chunks[ci + 1][1]} →`, go: () => startSec(id, ci + 1)} : null;
+  start(homeOpts.shuf ? shuffle(list) : list, s.title + (ch ? ` · câu ${ch[0] + 1}–${ch[1]}` : '') + (homeOpts.newSec ? ' · chưa làm' : ''), homeOpts.shufOpt, next);
+}
+
 function renderHome(){
   session = null; search = null;
   const wrongIds = ALL.filter(q => stats[q.id] && !stats[q.id].last).map(q => q.id);
@@ -263,11 +283,16 @@ function renderHome(){
       <label class="chk"><input type="checkbox" id="newSecChk" ${homeOpts.newSec ? 'checked' : ''}> Chỉ làm câu chưa làm</label>
     </div>
     <div class="grid">${DATA.map((s, i) => { const st = secStats(s); return `
-      <button class="card sec" data-sec="${s.id}">
+      <div class="card sec">
         <small>Phần ${i + 1}</small><b>${esc(s.title)}</b>
         <small>${st.total} câu · đúng ${st.ok} · sai ${st.bad} · chưa làm ${st.left}</small>
         <div class="bar"><i style="width:${st.ok / st.total * 100}%;background:var(--ok)"></i><i style="width:${st.bad / st.total * 100}%;background:var(--bad)"></i></div>
-      </button>`; }).join('')}</div>
+      <div class="row chips parts">
+          <button class="btn" data-sec="${s.id}" data-ci="-1">Tất cả ${st.total} câu</button>
+          ${chunksOf(s).map(([a, b], ci) => { const d = s.questions.slice(a, b).filter(q => stats[q.id]).length;
+            return `<button class="btn ${d === b - a ? 'done' : ''}" data-sec="${s.id}" data-ci="${ci}" title="Đã làm ${d}/${b - a} câu">${a + 1}–${b}${d === b - a ? ' ✓' : d ? ` <small>${d}/${b - a}</small>` : ''}</button>`; }).join('')}
+        </div>
+      </div>`; }).join('')}</div>
     <p class="kbd">Phím tắt khi làm bài: <kbd>A</kbd>–<kbd>H</kbd> chọn đáp án · <kbd>Enter</kbd> kiểm tra / câu tiếp · <kbd>←</kbd> <kbd>→</kbd> chuyển câu · <kbd>T</kbd> bật/tắt dịch · <kbd>/</kbd> tìm câu hỏi</p>`;
 
   const saveOpts = () => store.set('homeOpts', homeOpts);
@@ -289,21 +314,16 @@ function renderHome(){
     if (homeOpts.newRnd) { pool = pool.filter(isNew); if (!pool.length) return alert('Các chủ đề đã chọn không còn câu nào chưa làm.'); }
     const list = shuffle(pool); start(homeOpts.n ? list.slice(0, homeOpts.n) : list, 'Ngẫu nhiên' + (homeOpts.newRnd ? ' · chưa làm' : ''), homeOpts.shufOpt);
   };
-  app.querySelectorAll('[data-sec]').forEach(b => b.onclick = () => {
-    const s = DATA.find(x => x.id === b.dataset.sec);
-    let list = s.questions.map(q => BY_ID[q.id]);
-    if (homeOpts.newSec) { list = list.filter(isNew); if (!list.length) return alert('Phần này không còn câu nào chưa làm.'); }
-    start(homeOpts.shuf ? shuffle(list) : list, s.title + (homeOpts.newSec ? ' · chưa làm' : ''), homeOpts.shufOpt);
-  });
+  app.querySelectorAll('[data-sec]').forEach(b => b.onclick = () => startSec(b.dataset.sec, +b.dataset.ci));
   $('#wrongBtn').onclick = () => start(shuffle(wrongIds.map(id => BY_ID[id])), 'Câu sai', true);
   $('#resetBtn').onclick = () => { if (confirm('Xoá toàn bộ tiến độ làm bài?')) { stats = {}; saveStats(); renderHome(); } };
 }
 
 // ---------- quiz ----------
-function start(list, title, shufOpt = false){
+function start(list, title, shufOpt = false, next = null){
   const order = {};
   list.forEach(q => { const keys = q.options.map(o => o.key); order[q.id] = shufOpt && canShuffle(q) ? shuffle(keys) : keys; });
-  session = {list, title, i: 0, picks: {}, checked: {}, order, shufOpt};
+  session = {list, title, i: 0, picks: {}, checked: {}, order, shufOpt, next};
   renderQ(); scrollTo(0, 0);
 }
 
@@ -420,11 +440,13 @@ function renderResult(){
     <div class="muted">${pct >= 82 ? 'Tốt lắm — đạt mức điểm đỗ tham khảo (~82%).' : 'Chưa đạt mức tham khảo ~82%, ôn lại các câu sai nhé.'}</div>
     <div class="row" style="justify-content:center;margin-top:16px">
       ${wrong.length ? `<button class="btn primary" id="redo">Làm lại ${wrong.length} câu sai</button>` : ''}
+      ${S.next ? `<button class="btn ${wrong.length ? '' : 'primary'}" id="nextPart">${esc(S.next.label)}</button>` : ''}
       <button class="btn" id="again">Làm lại từ đầu</button>
       <button class="btn" id="homeB">Trang chủ</button>
     </div></div>`;
   const r = $('#redo'); if (r) r.onclick = () => start(shuffle(wrong), S.title + ' · câu sai', true);
-  $('#again').onclick = () => start(S.list, S.title, S.shufOpt);
+  $('#again').onclick = () => start(S.list, S.title, S.shufOpt, S.next);
+  const np = $('#nextPart'); if (np) np.onclick = S.next.go;
   $('#homeB').onclick = renderHome;
   if (search) { $('#homeB').textContent = 'Kết quả tìm'; $('#homeB').onclick = renderSearch; }
 }

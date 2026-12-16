@@ -47,6 +47,7 @@ label.chk{display:inline-flex;gap:6px;align-items:center;font-size:14px;color:va
 .stem img{max-width:100%;border-radius:8px;border:1px solid var(--line);margin:6px 0;background:#fff}
 .vi{color:var(--vi)}
 .stem .vi{font-size:14.5px}
+.trfail{cursor:pointer;text-decoration:underline dotted}
 pre,.tbl td{font:13px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap}
 .tbl{border-collapse:collapse;margin:8px 0;width:100%}
 .tbl td{border:1px solid var(--line);padding:8px;vertical-align:top;background:var(--code)}
@@ -147,31 +148,66 @@ $('#themeBtn').onclick = () => {
 // ---------- translation (Google Translate public endpoint, cached) ----------
 const isCode = s => /(\(config[^)]*\)#|^\s*[\w-]+#|^\s*(interface|ip |ipv6 |switchport|router |no |access-list|line |enable |username |crypto |spanning-tree|channel-group|vlan )|\d+\.\d+\.\d+\.\d+\/\d+$)/m.test(s) && !/\b(the|is|which|what|to|of)\b/i.test(s.split('\n')[0]);
 const shouldTr = s => s && /[a-z]{3,}/i.test(s) && !isCode(s) && !/^(Option [A-H]|Refer to the exhibit\.?)$/i.test(s.trim());
-const pending = {};
+const pending = {};   // text -> {p: promise, els: elements waiting for it}
 let trSaveTimer;
-function translate(text){
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+// One request can fail for reasons that have nothing to do with the user's connection (Google
+// throttling a burst, a dropped/slow response), so try a few times before giving up.
+async function fetchTr(text){
+  const url = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=vi&dt=t&q=' + encodeURIComponent(text);
+  let err;
+  for (let a = 0; a < 3; a++) {
+    if (a) await sleep(a * 800);
+    const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 8000);
+    try {
+      const r = await fetch(url, {signal: ctl.signal});
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json();
+      return j[0].map(x => x[0] || '').join('');
+    } catch (e) { err = e; } finally { clearTimeout(timer); }
+  }
+  throw err;
+}
+// At most 4 requests in flight: a question fires 5-6 at once and a search page well over 100.
+const trQueue = []; let trActive = 0;
+function trPump(){
+  while (trActive < 4 && trQueue.length) { trActive++; trQueue.shift()().finally(() => { trActive--; trPump(); }); }
+}
+function translate(text, el){
   text = text.trim();
   if (trCache[text]) return Promise.resolve(trCache[text]);
-  if (pending[text]) return pending[text];
-  const url = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=vi&dt=t&q=' + encodeURIComponent(text);
-  return pending[text] = fetch(url).then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
-    .then(j => {
-      const out = j[0].map(x => x[0]).join('');
-      trCache[text] = out; delete pending[text];
-      clearTimeout(trSaveTimer); trSaveTimer = setTimeout(() => store.set('trCache', trCache), 800);
-      return out;
-    }).catch(e => { delete pending[text]; throw e; });
+  if (pending[text]) { pending[text].els.push(el); return pending[text].p; }
+  const entry = pending[text] = {els: [el]};
+  return entry.p = new Promise((res, rej) => {
+    trQueue.push(() => {
+      // Skip texts whose question is no longer on screen (user already moved on).
+      const job = entry.els.some(x => x.isConnected) ? fetchTr(text) : Promise.reject(new Error('stale'));
+      return job.then(out => {
+        trCache[text] = out;
+        clearTimeout(trSaveTimer); trSaveTimer = setTimeout(() => store.set('trCache', trCache), 800);
+        res(out);
+      }, rej).finally(() => { delete pending[text]; });
+    });
+    trPump();
+  });
+}
+function trLoad(el){
+  const src = el.dataset.tr;
+  el.classList.remove('muted', 'trfail'); el.onclick = null;
+  if (trCache[src.trim()]) { el.textContent = trCache[src.trim()]; return; }
+  el.innerHTML = '<span class="spin"></span>';
+  translate(src, el).then(t => { el.textContent = t; }).catch(() => {
+    if (!el.isConnected) return;
+    el.textContent = navigator.onLine === false ? '(Đang mất mạng — bấm để dịch lại)' : '(Google Dịch chưa phản hồi — bấm để dịch lại)';
+    el.classList.add('muted', 'trfail');
+    el.onclick = e => { e.stopPropagation(); trLoad(el); };
+  });
 }
 function fillTranslations(root){
   if (!trOn) return;
-  root.querySelectorAll('[data-tr]').forEach(el => {
-    const src = el.dataset.tr;
-    if (trCache[src.trim()]) { el.textContent = trCache[src.trim()]; return; }
-    el.innerHTML = '<span class="spin"></span>';
-    translate(src).then(t => { el.textContent = t; })
-      .catch(() => { el.textContent = '(Không dịch được — kiểm tra kết nối mạng)'; el.classList.add('muted'); });
-  });
+  root.querySelectorAll('[data-tr]').forEach(trLoad);
 }
+addEventListener('online', () => document.querySelectorAll('.trfail').forEach(trLoad));
 const trBtnSync = () => { $('#trBtn').textContent = '🌐 Dịch: ' + (trOn ? 'Bật' : 'Tắt'); $('#trBtn').classList.toggle('on', trOn); };
 trBtnSync();
 $('#trBtn').onclick = () => { trOn = !trOn; store.set('tr', trOn); trBtnSync(); if (session) renderQ(); else if (search) renderResults(); };
@@ -186,12 +222,12 @@ const fmtEx = t => esc(t).replace(/`([^`]+)`/g, '<code>$1</code>');
 
 // ---------- home ----------
 let session = null;
-let homeOpts = Object.assign({n: 30, secs: DATA.map(s => s.id), shuf: false, shufOpt: true}, store.get('homeOpts', {}));
+let homeOpts = Object.assign({n: 30, secs: DATA.map(s => s.id), shuf: false, shufOpt: true, newRnd: false, newSec: false}, store.get('homeOpts', {}));
 
 function secStats(sec){
   let ok = 0, bad = 0;
   sec.questions.forEach(q => { const s = stats[q.id]; if (s) s.last ? ok++ : bad++; });
-  return {ok, bad, total: sec.questions.length};
+  return {ok, bad, total: sec.questions.length, left: sec.questions.length - ok - bad};
 }
 
 function renderHome(){
@@ -216,6 +252,7 @@ function renderHome(){
       <div class="row chips" id="secChips">${DATA.map(s => `<button class="btn ${homeOpts.secs.includes(s.id) ? 'on' : ''}" data-s="${s.id}">${esc(s.title)}</button>`).join('')}</div>
       <div class="hint">Số câu:</div>
       <div class="row chips" id="nChips">${[10,20,30,50,100,0].map(n => `<button class="btn ${homeOpts.n === n ? 'on' : ''}" data-n="${n}">${n || 'Tất cả'}</button>`).join('')}</div>
+      <div style="margin-top:14px"><label class="chk"><input type="checkbox" id="newRndChk" ${homeOpts.newRnd ? 'checked' : ''}> Chỉ lấy câu chưa làm <span id="newRndCnt"></span></label></div>
       <div style="margin-top:16px"><button class="btn primary" id="rndBtn">Bắt đầu ôn ngẫu nhiên →</button></div>
     </div>
 
@@ -223,31 +260,40 @@ function renderHome(){
     <div class="row" style="margin-bottom:10px;gap:18px">
       <label class="chk"><input type="checkbox" id="shufChk" ${homeOpts.shuf ? 'checked' : ''}> Xáo trộn thứ tự câu</label>
       <label class="chk"><input type="checkbox" id="shufOptChk" ${homeOpts.shufOpt ? 'checked' : ''}> Đảo thứ tự đáp án</label>
+      <label class="chk"><input type="checkbox" id="newSecChk" ${homeOpts.newSec ? 'checked' : ''}> Chỉ làm câu chưa làm</label>
     </div>
     <div class="grid">${DATA.map((s, i) => { const st = secStats(s); return `
       <button class="card sec" data-sec="${s.id}">
         <small>Phần ${i + 1}</small><b>${esc(s.title)}</b>
-        <small>${st.total} câu · đúng ${st.ok} · sai ${st.bad}</small>
+        <small>${st.total} câu · đúng ${st.ok} · sai ${st.bad} · chưa làm ${st.left}</small>
         <div class="bar"><i style="width:${st.ok / st.total * 100}%;background:var(--ok)"></i><i style="width:${st.bad / st.total * 100}%;background:var(--bad)"></i></div>
       </button>`; }).join('')}</div>
     <p class="kbd">Phím tắt khi làm bài: <kbd>A</kbd>–<kbd>H</kbd> chọn đáp án · <kbd>Enter</kbd> kiểm tra / câu tiếp · <kbd>←</kbd> <kbd>→</kbd> chuyển câu · <kbd>T</kbd> bật/tắt dịch · <kbd>/</kbd> tìm câu hỏi</p>`;
 
   const saveOpts = () => store.set('homeOpts', homeOpts);
+  const isNew = q => !stats[q.id];
+  const rndCnt = () => { $('#newRndCnt').textContent = '(còn ' + ALL.filter(q => homeOpts.secs.includes(q.sec) && isNew(q)).length + ' câu)'; };
+  rndCnt();
   $('#secChips').onclick = e => { const s = e.target.dataset.s; if (!s) return;
     homeOpts.secs = homeOpts.secs.includes(s) ? homeOpts.secs.filter(x => x !== s) : [...homeOpts.secs, s];
-    e.target.classList.toggle('on'); saveOpts(); };
+    e.target.classList.toggle('on'); saveOpts(); rndCnt(); };
+  $('#newRndChk').onchange = e => { homeOpts.newRnd = e.target.checked; saveOpts(); };
+  $('#newSecChk').onchange = e => { homeOpts.newSec = e.target.checked; saveOpts(); };
   $('#nChips').onclick = e => { if (e.target.dataset.n == null) return; homeOpts.n = +e.target.dataset.n; saveOpts();
     [...e.currentTarget.children].forEach(b => b.classList.toggle('on', b === e.target)); };
   $('#shufChk').onchange = e => { homeOpts.shuf = e.target.checked; saveOpts(); };
   $('#shufOptChk').onchange = e => { homeOpts.shufOpt = e.target.checked; saveOpts(); };
   $('#rndBtn').onclick = () => {
-    const pool = ALL.filter(q => homeOpts.secs.includes(q.sec));
+    let pool = ALL.filter(q => homeOpts.secs.includes(q.sec));
     if (!pool.length) return alert('Hãy chọn ít nhất một chủ đề.');
-    const list = shuffle(pool); start(homeOpts.n ? list.slice(0, homeOpts.n) : list, 'Ngẫu nhiên', homeOpts.shufOpt);
+    if (homeOpts.newRnd) { pool = pool.filter(isNew); if (!pool.length) return alert('Các chủ đề đã chọn không còn câu nào chưa làm.'); }
+    const list = shuffle(pool); start(homeOpts.n ? list.slice(0, homeOpts.n) : list, 'Ngẫu nhiên' + (homeOpts.newRnd ? ' · chưa làm' : ''), homeOpts.shufOpt);
   };
   app.querySelectorAll('[data-sec]').forEach(b => b.onclick = () => {
     const s = DATA.find(x => x.id === b.dataset.sec);
-    start(homeOpts.shuf ? shuffle(s.questions.map(q => BY_ID[q.id])) : s.questions.map(q => BY_ID[q.id]), s.title, homeOpts.shufOpt);
+    let list = s.questions.map(q => BY_ID[q.id]);
+    if (homeOpts.newSec) { list = list.filter(isNew); if (!list.length) return alert('Phần này không còn câu nào chưa làm.'); }
+    start(homeOpts.shuf ? shuffle(list) : list, s.title + (homeOpts.newSec ? ' · chưa làm' : ''), homeOpts.shufOpt);
   });
   $('#wrongBtn').onclick = () => start(shuffle(wrongIds.map(id => BY_ID[id])), 'Câu sai', true);
   $('#resetBtn').onclick = () => { if (confirm('Xoá toàn bộ tiến độ làm bài?')) { stats = {}; saveStats(); renderHome(); } };

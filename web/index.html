@@ -280,10 +280,10 @@ function renderHome(){
     <h2>Thi thử</h2>
     <div class="card">
       <b style="font-size:17px">Đề thi thử: ${EXAM.n} câu · ${EXAM.minutes} phút (2 tiếng)</b>
-      <div class="muted" style="font-size:14px;margin-top:2px">Mỗi lần thi, câu hỏi được bốc ngẫu nhiên từ thư viện theo đúng trọng số đề thi dưới đây. Khi đang thi không hiện đáp án; hết giờ bài tự nộp.</div>
-      <table class="extbl"><tr><th>Chủ đề</th><th>Trọng số</th><th>Số câu trong đề</th></tr>
-      ${EXAM.parts.map(([id, w, n]) => `<tr><td>${esc(SEC[id].title)}</td><td>${w}%</td><td>${n} câu</td></tr>`).join('')}
-      <tr class="sum"><td>Tổng</td><td>100%</td><td>${EXAM.n} câu</td></tr></table>
+      <div class="muted" style="font-size:14px;margin-top:2px">Mỗi lần thi, câu hỏi được bốc ngẫu nhiên từ thư viện theo đúng trọng số đề thi dưới đây. Khi đang thi không hiện đáp án; hết giờ bài tự nộp. Câu đã làm trong một đề thi thử sẽ không xuất hiện lại ở các đề sau, cho tới khi chủ đề đó hết câu chưa gặp thì quay vòng lại từ đầu.</div>
+      <table class="extbl"><tr><th>Chủ đề</th><th>Trọng số</th><th>Số câu trong đề</th><th>Chưa gặp khi thi</th></tr>
+      ${EXAM.parts.map(([id, w, n]) => `<tr><td>${esc(SEC[id].title)}</td><td>${w}%</td><td>${n} câu</td><td>${examFresh(id).length}/${SEC[id].questions.length}</td></tr>`).join('')}
+      <tr class="sum"><td>Tổng</td><td>100%</td><td>${EXAM.n} câu</td><td>${ALL.filter(q => !examSeen[q.id]).length}/${ALL.length}</td></tr></table>
       <div class="hint" style="margin-top:4px">25% và 15% của 90 là 22,5 và 13,5 câu nên được làm tròn thành 23 và 13.</div>
       <div class="row" style="margin-top:14px">
         ${saved ? `<button class="btn primary" id="examResume">${savedLeft > 0 ? `Tiếp tục bài đang thi (còn ${fmtTime(savedLeft)}) →` : 'Bài đang thi đã hết giờ — xem kết quả →'}</button>` : ''}
@@ -343,7 +343,7 @@ function renderHome(){
   };
   app.querySelectorAll('[data-sec]').forEach(b => b.onclick = () => startSec(b.dataset.sec, +b.dataset.ci));
   $('#wrongBtn').onclick = () => start(shuffle(wrongIds.map(id => BY_ID[id])), 'Câu sai', true);
-  $('#resetBtn').onclick = () => { if (confirm('Xoá toàn bộ tiến độ làm bài?')) { stats = {}; saveStats(); renderHome(); } };
+  $('#resetBtn').onclick = () => { if (confirm('Xoá toàn bộ tiến độ làm bài?')) { stats = {}; saveStats(); examSeen = {}; store.set('examSeen', examSeen); renderHome(); } };
 }
 
 // ---------- mock exam ----------
@@ -351,6 +351,16 @@ function renderHome(){
 const EXAM = {n: 90, minutes: 120, parts: [['ipconn', 25, 23], ['fund', 20, 18], ['access', 20, 18], ['sec', 15, 13], ['ipsvc', 10, 9], ['auto', 10, 9]]};
 const SEC = Object.fromEntries(DATA.map(s => [s.id, s]));
 let examTimer = null;
+let examSeen = store.get('examSeen', {});   // id -> 1: answered in an earlier mock exam, not drawn again until its section runs out
+const examFresh = id => SEC[id].questions.filter(q => !examSeen[q.id]);
+function examDraw(id, n){
+  const fresh = shuffle(examFresh(id));
+  if (fresh.length >= n) return fresh.slice(0, n);
+  // Section used up: take what is left, start the section over and fill the rest from it.
+  SEC[id].questions.forEach(q => { delete examSeen[q.id]; });
+  store.set('examSeen', examSeen);
+  return fresh.concat(shuffle(SEC[id].questions.filter(q => !fresh.includes(q))).slice(0, n - fresh.length));
+}
 const inExam = () => !!(session && session.exam && !session.exam.done);
 const fmtTime = ms => { const t = Math.max(0, Math.round(ms / 1000)); return `${t / 3600 | 0}:${String(t / 60 % 60 | 0).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`; };
 const examPicked = S => S.list.filter(q => (S.picks[q.id] || []).length).length;
@@ -360,7 +370,7 @@ function saveExam(){
   store.set('exam', {ids: S.list.map(q => q.id), order: S.order, picks: S.picks, i: S.i, startAt: S.exam.startAt, endAt: S.exam.endAt});
 }
 function startExam(){
-  const list = shuffle(EXAM.parts.flatMap(([id,, n]) => shuffle(SEC[id].questions).slice(0, n).map(q => BY_ID[q.id])));
+  const list = shuffle(EXAM.parts.flatMap(([id,, n]) => examDraw(id, n).map(q => BY_ID[q.id])));
   const now = Date.now();
   start(list, 'Thi thử', true, null, {startAt: now, endAt: now + EXAM.minutes * 60000, done: false});
   saveExam();
@@ -382,11 +392,12 @@ function submitExam(auto){
   if (!auto && !confirm('Nộp bài thi?' + (blank ? ` Còn ${blank} câu chưa chọn đáp án.` : ''))) return;
   S.list.forEach(q => {
     S.checked[q.id] = true;
-    if (!(S.picks[q.id] || []).length) return;   // left blank: wrong in this exam, but stays "not done" in the library
+    if (!(S.picks[q.id] || []).length) return;   // left blank: wrong in this exam, but stays "not done" in the library and may be drawn again
+    examSeen[q.id] = 1;
     const r = isRight(q), st = stats[q.id] || {c: 0, w: 0};
     r ? st.c++ : st.w++; st.last = r ? 1 : 0; stats[q.id] = st;
   });
-  saveStats();
+  saveStats(); store.set('examSeen', examSeen);
   Object.assign(S.exam, {done: true, auto: !!auto, blank, usedMs: Math.min(Date.now(), S.exam.endAt) - S.exam.startAt});
   store.set('exam', null);
   renderResult(); scrollTo(0, 0);

@@ -50,6 +50,7 @@ label.chk{display:inline-flex;gap:6px;align-items:center;font-size:14px;color:va
 .stem p{margin:0 0 8px;white-space:pre-wrap}
 .stem img{max-width:100%;border-radius:8px;border:1px solid var(--line);margin:6px 0;background:#fff}
 .vi{color:var(--vi)}
+.stem p.noexh{font-size:13.5px;color:var(--muted);border:1px dashed var(--line);border-radius:8px;padding:6px 10px}
 .stem .vi{font-size:14.5px}
 .trfail{cursor:pointer;text-decoration:underline dotted}
 pre,.tbl td{font:13px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap}
@@ -62,6 +63,7 @@ pre,.tbl td{font:13px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap}
 .opt .k{flex:none;width:26px;height:26px;border-radius:50%;border:1px solid var(--line);display:grid;place-items:center;font-weight:600;font-size:13px}
 .opt .t{flex:1;white-space:pre-wrap;min-width:0;overflow-wrap:anywhere}
 .opt .t .vi{display:block;font-size:14px;margin-top:2px}
+.vi[hidden],.opt .t .vi[hidden]{display:none}
 .opt.sel{border-color:var(--accent);background:var(--accent-soft)}
 .opt.sel .k{background:var(--accent);border-color:var(--accent);color:#fff}
 .opt.ok{border-color:var(--ok);background:var(--ok-soft)}
@@ -143,6 +145,7 @@ kbd{border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;paddi
 </div>
 <script src="data.js"></script>
 <script src="explain.js"></script>
+<script src="vi.js"></script>
 <script>
 (() => {
 const DATA = window.CCNA_DATA;
@@ -163,6 +166,10 @@ const store = {
 let stats = store.get('stats', {});        // id -> {c: correct count, w: wrong count, last: 1|0}
 let trOn = store.get('tr', false);
 let trCache = store.get('trCache', {});
+// Hand-written translations that keep networking terms in English (vi.js). They win over anything
+// Google returned earlier; Google is only asked for a text that is not in the file.
+const VI = window.CCNA_VI || {};
+const trKnown = t => VI[t] === 0 ? t : VI[t] || trCache[t];   // 0 in vi.js: keep the English as is
 const saveStats = () => store.set('stats', stats);
 
 // ---------- theme ----------
@@ -204,7 +211,7 @@ function trPump(){
 }
 function translate(text, el){
   text = text.trim();
-  if (trCache[text]) return Promise.resolve(trCache[text]);
+  if (trKnown(text)) return Promise.resolve(trKnown(text));
   if (pending[text]) { pending[text].els.push(el); return pending[text].p; }
   const entry = pending[text] = {els: [el]};
   return entry.p = new Promise((res, rej) => {
@@ -223,7 +230,9 @@ function translate(text, el){
 function trLoad(el){
   const src = el.dataset.tr;
   el.classList.remove('muted', 'trfail'); el.onclick = null;
-  if (trCache[src.trim()]) { el.textContent = trCache[src.trim()]; return; }
+  const known = trKnown(src.trim());
+  // Command output and pure terms are kept in English in vi.js: nothing to show under the original.
+  if (known) { el.textContent = known === src.trim() ? '' : known; el.hidden = known === src.trim(); return; }
   el.innerHTML = '<span class="spin"></span>';
   translate(src, el).then(t => { el.textContent = t; }).catch(() => {
     if (!el.isConnected) return;
@@ -299,8 +308,8 @@ function renderHome(){
       <b style="font-size:17px">Đề thi thử: ${EXAM.n} câu · ${EXAM.minutes} phút (2 tiếng)</b>
       <div class="muted" style="font-size:14px;margin-top:2px">Mỗi lần thi, câu hỏi được bốc ngẫu nhiên từ thư viện theo đúng trọng số đề thi dưới đây. Khi đang thi không hiện đáp án; hết giờ bài tự nộp. Câu đã làm trong một đề thi thử sẽ không xuất hiện lại ở các đề sau, cho tới khi chủ đề đó hết câu chưa gặp thì quay vòng lại từ đầu.</div>
       <table class="extbl"><tr><th>Chủ đề</th><th>Trọng số</th><th>Số câu trong đề</th><th>Chưa gặp khi thi</th></tr>
-      ${EXAM.parts.map(([id, w, n]) => `<tr><td>${esc(SEC[id].title)}</td><td>${w}%</td><td>${n} câu</td><td>${examFresh(id).length}/${SEC[id].questions.length}</td></tr>`).join('')}
-      <tr class="sum"><td>Tổng</td><td>100%</td><td>${EXAM.n} câu</td><td>${ALL.filter(q => !examSeen[q.id]).length}/${ALL.length}</td></tr></table>
+      ${EXAM.parts.map(([id, w, n]) => `<tr><td>${esc(SEC[id].title)}</td><td>${w}%</td><td>${n} câu</td><td>${examFresh(id).length}/${examPool(id).length}</td></tr>`).join('')}
+      <tr class="sum"><td>Tổng</td><td>100%</td><td>${EXAM.n} câu</td><td>${EXAM.parts.reduce((a, [id]) => a + examFresh(id).length, 0)}/${ALL.length - NOEXH.size}</td></tr></table>
       <div class="hint" style="margin-top:4px">25% và 15% của 90 là 22,5 và 13,5 câu nên được làm tròn thành 23 và 13.</div>
       <div class="row" style="margin-top:14px">
         ${saved ? `<button class="btn primary" id="examResume">${savedLeft > 0 ? `Tiếp tục bài đang thi (còn ${fmtTime(savedLeft)}) →` : 'Bài đang thi đã hết giờ — xem kết quả →'}</button>` : ''}
@@ -372,14 +381,17 @@ const SEC = Object.fromEntries(DATA.map(s => [s.id, s]));
 let examTimer = null;
 let examHist = store.get('examHist', []);   // one record per submitted mock exam: {t, ok, n, usedMs, blank, auto, per: {section: [right, total]}}
 let examSeen = store.get('examSeen', {});   // id -> 1: answered in an earlier mock exam, not drawn again until its section runs out
-const examFresh = id => SEC[id].questions.filter(q => !examSeen[q.id]);
+// These say "Refer to the exhibit" but the source documents contain no picture or output for them.
+const NOEXH = new Set(['access-112', 'ipconn-70', 'ipconn-74', 'ipconn-75', 'ipconn-77', 'sec-33', 'sec-80']);
+const examPool = id => SEC[id].questions.filter(q => !NOEXH.has(q.id));   // a timed exam should not draw them
+const examFresh = id => examPool(id).filter(q => !examSeen[q.id]);
 function examDraw(id, n){
   const fresh = shuffle(examFresh(id));
   if (fresh.length >= n) return fresh.slice(0, n);
   // Section used up: take what is left, start the section over and fill the rest from it.
-  SEC[id].questions.forEach(q => { delete examSeen[q.id]; });
+  examPool(id).forEach(q => { delete examSeen[q.id]; });
   store.set('examSeen', examSeen);
-  return fresh.concat(shuffle(SEC[id].questions.filter(q => !fresh.includes(q))).slice(0, n - fresh.length));
+  return fresh.concat(shuffle(examPool(id).filter(q => !fresh.includes(q))).slice(0, n - fresh.length));
 }
 const inExam = () => !!(session && session.exam && !session.exam.done);
 const fmtTime = ms => { const t = Math.max(0, Math.round(ms / 1000)); return `${t / 3600 | 0}:${String(t / 60 % 60 | 0).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`; };
@@ -547,7 +559,8 @@ function start(list, title, shufOpt = false, next = null, exam = null){
 }
 
 function stemHTML(q){
-  return q.stem.map(b => {
+  const noExh = NOEXH.has(q.id) ? '<p class="noexh">⚠ Tài liệu gốc không kèm hình (exhibit) cho câu này nên ở đây không có ảnh để hiện. Câu này không được bốc vào đề thi thử.</p>' : '';
+  return noExh + q.stem.map(b => {
     if (b.img) return `<img src="${esc(b.img)}" alt="exhibit" loading="lazy">`;
     if (b.table) return `<table class="tbl">${b.table.map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</table>`;
     const t = b.text;

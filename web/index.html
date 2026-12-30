@@ -89,6 +89,23 @@ pre,.tbl td{font:13px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap}
 .extbl tr.sum td{font-weight:650;border-bottom:0}
 .timer{font-weight:650;font-variant-numeric:tabular-nums;color:var(--text)}
 .timer.low{color:var(--bad)}
+.notes{margin:0;padding-left:20px}
+.notes li{margin:5px 0}
+.tag{color:var(--bad);font-weight:600}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px}
+.tile{padding:14px 16px}
+.tile small{color:var(--muted);display:block}
+.tile b{font-size:24px;font-weight:700}
+.chart{position:relative;margin-top:10px}
+.chart svg{display:block}
+.chart .g{stroke:var(--line);stroke-width:1}
+.chart .ax{fill:var(--muted);font-size:11px}
+.chart .val{fill:var(--text);font-size:12px;font-weight:650}
+.chart .ref{stroke:var(--muted);stroke-width:1;stroke-dasharray:4 4}
+.chart .ln{fill:none;stroke:var(--accent);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.chart .pt{fill:var(--accent);stroke:var(--card);stroke-width:2}
+.chart .hit{fill:transparent;outline:none;cursor:default}
+.chart .tip{position:absolute;pointer-events:none;background:var(--text);color:var(--bg);font-size:12.5px;padding:5px 8px;border-radius:6px;white-space:nowrap;transform:translate(-50%,-100%);z-index:2}
 .dots button.bad{background:var(--bad-soft);border-color:var(--bad)}
 .explain{margin-top:12px;padding:12px 14px;border-radius:8px;background:var(--accent-soft);border-left:3px solid var(--accent);font-size:14.5px;white-space:pre-wrap}
 .explain b{display:block;margin-bottom:4px;color:var(--accent)}
@@ -222,7 +239,7 @@ function fillTranslations(root){
 addEventListener('online', () => document.querySelectorAll('.trfail').forEach(trLoad));
 const trBtnSync = () => { $('#trBtn').textContent = '🌐 Dịch: ' + (trOn ? 'Bật' : 'Tắt'); $('#trBtn').classList.toggle('on', trOn); };
 trBtnSync();
-$('#trBtn').onclick = () => { trOn = !trOn; store.set('tr', trOn); trBtnSync(); if (session) renderQ(); else if (search) renderResults(); };
+$('#trBtn').onclick = () => { trOn = !trOn; store.set('tr', trOn); trBtnSync(); if (session) session.onResult ? renderResult() : renderQ(); else if (search) renderResults(); };
 
 // ---------- helpers ----------
 const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -288,6 +305,7 @@ function renderHome(){
       <div class="row" style="margin-top:14px">
         ${saved ? `<button class="btn primary" id="examResume">${savedLeft > 0 ? `Tiếp tục bài đang thi (còn ${fmtTime(savedLeft)}) →` : 'Bài đang thi đã hết giờ — xem kết quả →'}</button>` : ''}
         <button class="btn ${saved ? '' : 'primary'}" id="examBtn">${saved ? 'Thi đề mới' : 'Bắt đầu thi thử →'}</button>
+        <button class="btn" id="histBtn">Lịch sử & biểu đồ (${examHist.length} lần thi)</button>
       </div>
     </div>
 
@@ -335,6 +353,7 @@ function renderHome(){
   $('#shufOptChk').onchange = e => { homeOpts.shufOpt = e.target.checked; saveOpts(); };
   $('#examBtn').onclick = () => { if (!saved || confirm('Bỏ bài đang thi dở và bắt đầu đề mới?')) startExam(); };
   const er = $('#examResume'); if (er) er.onclick = resumeExam;
+  $('#histBtn').onclick = renderHistory;
   $('#rndBtn').onclick = () => {
     let pool = ALL.filter(q => homeOpts.secs.includes(q.sec));
     if (!pool.length) return alert('Hãy chọn ít nhất một chủ đề.');
@@ -351,6 +370,7 @@ function renderHome(){
 const EXAM = {n: 90, minutes: 120, parts: [['ipconn', 25, 23], ['fund', 20, 18], ['access', 20, 18], ['sec', 15, 13], ['ipsvc', 10, 9], ['auto', 10, 9]]};
 const SEC = Object.fromEntries(DATA.map(s => [s.id, s]));
 let examTimer = null;
+let examHist = store.get('examHist', []);   // one record per submitted mock exam: {t, ok, n, usedMs, blank, auto, per: {section: [right, total]}}
 let examSeen = store.get('examSeen', {});   // id -> 1: answered in an earlier mock exam, not drawn again until its section runs out
 const examFresh = id => SEC[id].questions.filter(q => !examSeen[q.id]);
 function examDraw(id, n){
@@ -399,9 +419,124 @@ function submitExam(auto){
   });
   saveStats(); store.set('examSeen', examSeen);
   Object.assign(S.exam, {done: true, auto: !!auto, blank, usedMs: Math.min(Date.now(), S.exam.endAt) - S.exam.startAt});
+  const per = {};
+  EXAM.parts.forEach(([id]) => { const qs = S.list.filter(q => q.sec === id); per[id] = [qs.filter(q => isRight(q)).length, qs.length]; });
+  examHist = examHist.concat({t: Date.now(), ok: S.list.filter(q => isRight(q)).length, n: S.list.length, usedMs: S.exam.usedMs, blank, auto: !!auto, per}).slice(-200);
+  store.set('examHist', examHist);
+  S.exam.histIdx = examHist.length - 1;
   store.set('exam', null);
   renderResult(); scrollTo(0, 0);
 }
+
+// After a mock exam: what to watch out for, then every wrong question grouped by section with its explanation.
+function examReviewHTML(S, wrong){
+  const ex = S.exam, li = [];
+  const per = EXAM.parts.map(([id]) => { const qs = S.list.filter(q => q.sec === id), k = qs.filter(q => isRight(q)).length; return {id, n: qs.length, k, p: Math.round(k / qs.length * 100)}; });
+  const weak = per.filter(x => x.p < 82).sort((a, b) => a.p - b.p);
+  li.push(weak.length ? `Chủ đề cần ôn lại trước (dưới 82%), xếp từ yếu nhất: ${weak.map(x => `<b>${esc(SEC[x.id].title)}</b> ${x.k}/${x.n} (${x.p}%)`).join(', ')}.` : 'Mọi chủ đề đều đạt từ 82% trở lên.');
+  const cur = examHist[ex.histIdx], prev = examHist[ex.histIdx - 1];
+  if (cur && prev) { const a = Math.round(cur.ok / cur.n * 100), b = Math.round(prev.ok / prev.n * 100);
+    li.push(`So với lần thi trước (${prev.ok}/${prev.n}, ${b}%): ${a === b ? 'không đổi' : (a > b ? 'tăng ' : 'giảm ') + Math.abs(a - b) + ' điểm phần trăm'}. Xem biểu đồ ở mục “Lịch sử & biểu đồ”.`); }
+  const multi = S.list.filter(q => need(q) > 1), mw = multi.filter(q => !isRight(q)).length;
+  if (mw) li.push(`Sai ${mw}/${multi.length} câu nhiều đáp án (“chọn 2”, “chọn 3”). Loại câu này chỉ được điểm khi chọn đúng và đủ mọi đáp án.`);
+  if (ex.blank) li.push(`${ex.blank} câu bỏ trống và bị tính sai. Hãy luôn chọn một đáp án cho mọi câu.`);
+  const answered = S.list.length - ex.blank, pace = answered ? Math.round(ex.usedMs / 1000 / answered) : 0, allowed = Math.round(EXAM.minutes * 60 / EXAM.n);
+  if (ex.auto) li.push(`Hết giờ khi chưa nộp bài. Đề cho trung bình ${allowed} giây mỗi câu${answered ? `; bạn dùng khoảng ${pace} giây cho mỗi câu đã trả lời` : ''}.`);
+  else if (answered) li.push(`Bạn dùng khoảng ${pace} giây cho mỗi câu đã trả lời; đề cho trung bình ${allowed} giây mỗi câu.`);
+  const repeated = q => !!(stats[q.id] && stats[q.id].w >= 2);
+  const rep = wrong.filter(repeated).length;
+  if (rep) li.push(`${rep} câu bạn đã sai từ 2 lần trở lên, được gắn nhãn “sai lặp lại” bên dưới.`);
+
+  const card = q => {
+    const order = S.order[q.id], picked = S.picks[q.id] || [], lab = k => LETTERS[order.indexOf(k)];
+    const byKey = Object.fromEntries(q.options.map(o => [o.key, o])), e = EXPLAIN[q.id];
+    return `<div class="card res">
+      <div class="muted" style="font-size:13px;margin-bottom:8px">Câu ${S.list.indexOf(q) + 1} trong đề · ${esc(q.secTitle)} · ${qLabel(q)}${repeated(q) ? ' · <span class="tag">sai lặp lại</span>' : ''}</div>
+      <div class="stem">${stemHTML(q)}</div>
+      <div class="opts">${order.map((k, idx) => {
+        const txt = byKey[k].text.trim(), cls = q.answer.includes(k) ? 'ok' : picked.includes(k) ? 'bad' : '';
+        return `<div class="opt ${cls} ${isCode(txt) ? 'code' : ''}"><span class="k">${LETTERS[idx]}</span><span class="t">${esc(txt)}${txt.split(/\s+/).length <= 2 ? '' : viSpan(txt)}</span></div>`;
+      }).join('')}</div>
+      <div class="verdict bad">${picked.length ? 'Bạn chọn: ' + picked.map(lab).sort().join(', ') : 'Bạn bỏ trống câu này'} · Đáp án đúng: ${q.answer.map(lab).sort().join(', ')}</div>
+      ${e ? `<div class="explain"><b>💡 Giải thích</b>${fmtEx(e.e)}${e.warn ? `<div class="warn">⚠️ ${fmtEx(e.warn)}</div>` : ''}</div>` : ''}
+    </div>`;
+  };
+  return `<h2>Điều cần lưu ý</h2><div class="card"><ul class="notes">${li.map(x => `<li>${x}</li>`).join('')}</ul></div>` +
+    (wrong.length ? `<h2>Các câu sai (${wrong.length}) kèm giải thích</h2>` + per.filter(x => x.k < x.n).map(x =>
+      `<div class="hint" style="font-size:14.5px;font-weight:600;color:var(--text);margin-top:18px">${esc(SEC[x.id].title)}: sai ${x.n - x.k}/${x.n} câu</div>` +
+      wrong.filter(q => q.sec === x.id).map(card).join('')).join('') : '');
+}
+
+// ---------- mock exam history ----------
+// Line chart of percentages (0-100) in a single hue; the dashed line is the 82% reference mark.
+function lineChart(w, h, pts, o = {}){
+  const L = 30, R = 46, T = 14, B = 24, pw = Math.max(40, w - L - R), ph = h - T - B, n = pts.length;
+  const X = i => L + (n === 1 ? pw / 2 : pw * i / (n - 1)), Y = v => T + ph * (1 - v / 100);
+  const step = Math.ceil(n / Math.max(2, Math.floor(pw / 34))), bw = n === 1 ? pw : pw / (n - 1);
+  // Value of the latest exam sits right of its point; keep it clear of the "82%" label in the same margin.
+  let endY = Y(pts[n - 1].v) + 4;
+  if (Math.abs(endY - (Y(82) + 4)) < 13) endY = Y(82) + 4 + (pts[n - 1].v >= 82 ? -13 : 13);
+  return `<svg width="${w}" height="${h}" role="img" aria-label="${esc(o.label || '')}">` +
+    [0, 25, 50, 75, 100].map(v => `<line class="g" x1="${L}" x2="${L + pw}" y1="${Y(v)}" y2="${Y(v)}"/><text class="ax" x="${L - 6}" y="${Y(v) + 4}" text-anchor="end">${v}</text>`).join('') +
+    `<line class="ref" x1="${L}" x2="${L + pw}" y1="${Y(82)}" y2="${Y(82)}"/><text class="ax" x="${L + pw + 6}" y="${Y(82) + 4}">82%</text>` +
+    (n > 1 ? `<polyline class="ln" points="${pts.map((p, i) => X(i) + ',' + Y(p.v)).join(' ')}"/>` : '') +
+    pts.map((p, i) => `<circle class="pt" cx="${X(i)}" cy="${Y(p.v)}" r="4"/>`).join('') +
+    `<text class="val" x="${X(n - 1) + 8}" y="${endY}">${pts[n - 1].v}%</text>` +
+    pts.map((p, i) => (n - 1 - i) % step ? '' : `<text class="ax" x="${X(i)}" y="${h - 6}" text-anchor="middle">${i + 1}</text>`).join('') +
+    pts.map((p, i) => `<rect class="hit" tabindex="0" x="${X(i) - bw / 2}" y="${T}" width="${bw}" height="${ph}" data-x="${X(i)}" data-y="${Y(p.v)}" data-tip="${esc(p.tip)}"/>`).join('') +
+    `</svg><div class="tip" hidden></div>`;
+}
+function drawChart(el, h, pts, label){
+  const w = el.clientWidth; if (!w) return;
+  el.innerHTML = lineChart(w, h, pts, {label});
+  const tip = el.querySelector('.tip');
+  el.querySelectorAll('.hit').forEach(r => {
+    const show = () => { tip.textContent = r.dataset.tip; tip.hidden = false;
+      const half = tip.offsetWidth / 2;
+      tip.style.left = Math.min(w - half, Math.max(half, +r.dataset.x)) + 'px'; tip.style.top = (+r.dataset.y - 10) + 'px'; };
+    r.onmouseenter = r.onfocus = r.onclick = show;
+    r.onmouseleave = r.onblur = () => { tip.hidden = true; };
+  });
+}
+const histPct = (k, n) => n ? Math.round(k / n * 100) : 0;
+const fmtDate = t => new Date(t).toLocaleString('vi-VN', {day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'});
+function drawHist(){
+  const H = examHist;
+  drawChart($('#histTotal'), 230, H.map((a, i) => ({v: histPct(a.ok, a.n), tip: `Lần ${i + 1} · ${fmtDate(a.t)}: ${a.ok}/${a.n} (${histPct(a.ok, a.n)}%)`})), 'Tỉ lệ đúng qua các lần thi thử');
+  app.querySelectorAll('[data-hsec]').forEach(el => { const id = el.dataset.hsec;
+    drawChart(el, 150, H.map((a, i) => { const [k, n] = (a.per || {})[id] || [0, 0]; return {v: histPct(k, n), tip: `Lần ${i + 1}: ${k}/${n} (${histPct(k, n)}%)`}; }), SEC[id].title + ' qua các lần thi thử'); });
+}
+function renderHistory(){
+  session = null; search = null;
+  const H = examHist, n = H.length;
+  const head = `<div class="qhead"><button class="btn" id="back">← Trang chủ</button><span>Lịch sử thi thử</span><span class="sp"></span>${n ? `<button class="btn" id="histClear">Xoá lịch sử thi</button>` : ''}</div>`;
+  if (!n) { app.innerHTML = head + `<p class="muted">Chưa có lần thi thử nào được nộp. Mỗi lần nộp bài, kết quả sẽ được lưu lại ở đây.</p>`; $('#back').onclick = renderHome; return; }
+  const pcs = H.map(a => histPct(a.ok, a.n)), last = H[n - 1], prev = H[n - 2];
+  const diff = (a, b) => a === b ? 'không đổi' : (a > b ? '+' : '−') + Math.abs(a - b) + ' điểm %';
+  app.innerHTML = head + `
+    <div class="tiles">
+      <div class="card tile"><small>Số lần thi</small><b>${n}</b></div>
+      <div class="card tile"><small>Lần gần nhất</small><b>${pcs[n - 1]}%</b><small>${last.ok}/${last.n}${prev ? ' · ' + diff(pcs[n - 1], pcs[n - 2]) + ' so với lần trước' : ''}</small></div>
+      <div class="card tile"><small>Cao nhất</small><b>${Math.max(...pcs)}%</b><small>lần ${pcs.indexOf(Math.max(...pcs)) + 1}</small></div>
+      <div class="card tile"><small>Trung bình</small><b>${Math.round(pcs.reduce((a, b) => a + b, 0) / n)}%</b><small>${pcs.filter(x => x >= 82).length}/${n} lần đạt 82%</small></div>
+    </div>
+    <h2>Điểm tổng qua các lần thi</h2>
+    <div class="card"><div class="muted" style="font-size:13px">Tỉ lệ câu đúng (%) theo thứ tự lần thi. Đường nét đứt là mức tham khảo 82%. Rê chuột hoặc chạm vào từng điểm để xem chi tiết.</div><div class="chart" id="histTotal"></div></div>
+    <h2>So sánh từng chủ đề qua các lần thi</h2>
+    <div class="grid">${EXAM.parts.map(([id, w]) => { const [k, t] = (last.per || {})[id] || [0, 0], pv = prev && (prev.per || {})[id];
+      return `<div class="card"><b>${esc(SEC[id].title)}</b>
+        <div class="muted" style="font-size:13px">Trọng số ${w}% · lần gần nhất ${k}/${t} (${histPct(k, t)}%)${pv ? ' · ' + diff(histPct(k, t), histPct(pv[0], pv[1])) : ''}</div>
+        <div class="chart" data-hsec="${id}"></div></div>`; }).join('')}</div>
+    <h2>Bảng các lần thi</h2>
+    <div class="card" style="overflow-x:auto"><table class="extbl" style="white-space:nowrap">
+      <tr><th>Lần</th><th>Ngày thi</th><th>Điểm</th><th>Thời gian</th>${EXAM.parts.map(([id]) => `<th>${esc(SEC[id].title)}</th>`).join('')}</tr>
+      ${H.map((a, i) => `<tr><td>Lần ${i + 1}</td><td>${fmtDate(a.t)}</td><td>${a.ok}/${a.n} (${pcs[i]}%)</td><td>${fmtTime(a.usedMs)}${a.auto ? ' (hết giờ)' : ''}</td>${EXAM.parts.map(([id]) => { const [k, t] = (a.per || {})[id] || [0, 0]; return `<td>${k}/${t}</td>`; }).join('')}</tr>`).reverse().join('')}
+    </table></div>`;
+  $('#back').onclick = renderHome;
+  $('#histClear').onclick = () => { if (confirm('Xoá toàn bộ lịch sử thi thử?')) { examHist = []; store.set('examHist', examHist); renderHistory(); } };
+  drawHist(); scrollTo(0, 0);
+}
+addEventListener('resize', () => { if ($('#histTotal')) drawHist(); });
 
 // ---------- quiz ----------
 function start(list, title, shufOpt = false, next = null, exam = null){
@@ -422,6 +557,7 @@ function stemHTML(q){
 }
 
 function renderQ(){
+  session.onResult = false;
   const S = session, q = S.list[S.i], picked = S.picks[q.id] || [], checked = S.checked[q.id];
   const multi = need(q) > 1;
   const ans = q.answer;
@@ -518,7 +654,7 @@ function go(d){
   S.i = j; if (inExam()) saveExam(); renderQ(); scrollTo(0, 0);
 }
 function renderResult(){
-  const S = session;
+  const S = session; S.onResult = true;
   const ok = S.list.filter(q => S.checked[q.id] && isRight(q)).length;
   const wrong = S.list.filter(q => S.checked[q.id] && !isRight(q));
   const pct = Math.round(ok / S.list.length * 100);
@@ -536,12 +672,14 @@ function renderResult(){
     <div class="row" style="justify-content:center;margin-top:16px">
       ${wrong.length ? `<button class="btn primary" id="redo">Làm lại ${wrong.length} câu sai</button>` : ''}
       ${S.next ? `<button class="btn ${wrong.length ? '' : 'primary'}" id="nextPart">${esc(S.next.label)}</button>` : ''}
-      ${ex ? `<button class="btn" id="review">Xem lại bài làm</button>` : ''}
+      ${ex ? `<button class="btn" id="review">Xem lại bài làm</button><button class="btn" id="histB">Lịch sử & biểu đồ</button>` : ''}
       <button class="btn" id="again">${ex ? 'Thi đề mới' : 'Làm lại từ đầu'}</button>
       <button class="btn" id="homeB">Trang chủ</button>
-    </div></div>`;
+    </div></div>${ex ? examReviewHTML(S, wrong) : ''}`;
+  if (ex) fillTranslations(app);
   const r = $('#redo'); if (r) r.onclick = () => start(shuffle(wrong), S.title + ' · câu sai', true);
   $('#again').onclick = () => ex ? startExam() : start(S.list, S.title, S.shufOpt, S.next);
+  const hb = $('#histB'); if (hb) hb.onclick = renderHistory;
   const rv = $('#review'); if (rv) rv.onclick = () => { S.i = 0; renderQ(); scrollTo(0, 0); };
   const np = $('#nextPart'); if (np) np.onclick = S.next.go;
   $('#homeB').onclick = renderHome;
@@ -627,7 +765,7 @@ document.addEventListener('keydown', e => {
   if (e.ctrlKey || e.metaKey || e.altKey || e.target.tagName === 'INPUT') return;
   if (e.key === 't' || e.key === 'T') { $('#trBtn').click(); return; }
   if (e.key === '/') { e.preventDefault(); renderSearch(); return; }
-  if (!session || !app.querySelector('.opts')) return;
+  if (!session || session.onResult || !app.querySelector('.opts')) return;
   const q = session.list[session.i];
   const k = e.key.toUpperCase();
   const pos = LETTERS.indexOf(k), order = session.order[q.id];

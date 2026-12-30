@@ -81,6 +81,14 @@ pre,.tbl td{font:13px/1.5 ui-monospace,Consolas,monospace;white-space:pre-wrap}
 .dots button{width:30px;height:26px;font-size:11px;border-radius:5px;border:1px solid var(--line);background:var(--card);padding:0}
 .dots button.cur{border-color:var(--accent);color:var(--accent);font-weight:700}
 .dots button.ok{background:var(--ok-soft);border-color:var(--ok)}
+.dots button.sel{background:var(--accent-soft);border-color:var(--accent)}
+.extbl{border-collapse:collapse;width:100%;margin:12px 0 4px;font-size:14.5px}
+.extbl th,.extbl td{border-bottom:1px solid var(--line);padding:7px 8px;text-align:left}
+.extbl th{color:var(--muted);font-weight:600;font-size:13px}
+.extbl th:not(:first-child),.extbl td:not(:first-child){text-align:right;white-space:nowrap}
+.extbl tr.sum td{font-weight:650;border-bottom:0}
+.timer{font-weight:650;font-variant-numeric:tabular-nums;color:var(--text)}
+.timer.low{color:var(--bad)}
 .dots button.bad{background:var(--bad-soft);border-color:var(--bad)}
 .explain{margin-top:12px;padding:12px 14px;border-radius:8px;background:var(--accent-soft);border-left:3px solid var(--accent);font-size:14.5px;white-space:pre-wrap}
 .explain b{display:block;margin-bottom:4px;color:var(--accent)}
@@ -256,6 +264,7 @@ function renderHome(){
   session = null; search = null;
   const wrongIds = ALL.filter(q => stats[q.id] && !stats[q.id].last).map(q => q.id);
   const done = ALL.filter(q => stats[q.id]).length;
+  const saved = store.get('exam', null), savedLeft = saved ? saved.endAt - Date.now() : 0;
   app.innerHTML = `
     <div class="card">
       <div class="row" style="justify-content:space-between">
@@ -265,6 +274,20 @@ function renderHome(){
           <button class="btn" id="wrongBtn" ${wrongIds.length ? '' : 'disabled'}>Ôn lại câu sai (${wrongIds.length})</button>
           <button class="btn" id="resetBtn">Xoá tiến độ</button>
         </div>
+      </div>
+    </div>
+
+    <h2>Thi thử</h2>
+    <div class="card">
+      <b style="font-size:17px">Đề thi thử: ${EXAM.n} câu · ${EXAM.minutes} phút (2 tiếng)</b>
+      <div class="muted" style="font-size:14px;margin-top:2px">Mỗi lần thi, câu hỏi được bốc ngẫu nhiên từ thư viện theo đúng trọng số đề thi dưới đây. Khi đang thi không hiện đáp án; hết giờ bài tự nộp.</div>
+      <table class="extbl"><tr><th>Chủ đề</th><th>Trọng số</th><th>Số câu trong đề</th></tr>
+      ${EXAM.parts.map(([id, w, n]) => `<tr><td>${esc(SEC[id].title)}</td><td>${w}%</td><td>${n} câu</td></tr>`).join('')}
+      <tr class="sum"><td>Tổng</td><td>100%</td><td>${EXAM.n} câu</td></tr></table>
+      <div class="hint" style="margin-top:4px">25% và 15% của 90 là 22,5 và 13,5 câu nên được làm tròn thành 23 và 13.</div>
+      <div class="row" style="margin-top:14px">
+        ${saved ? `<button class="btn primary" id="examResume">${savedLeft > 0 ? `Tiếp tục bài đang thi (còn ${fmtTime(savedLeft)}) →` : 'Bài đang thi đã hết giờ — xem kết quả →'}</button>` : ''}
+        <button class="btn ${saved ? '' : 'primary'}" id="examBtn">${saved ? 'Thi đề mới' : 'Bắt đầu thi thử →'}</button>
       </div>
     </div>
 
@@ -310,6 +333,8 @@ function renderHome(){
     [...e.currentTarget.children].forEach(b => b.classList.toggle('on', b === e.target)); };
   $('#shufChk').onchange = e => { homeOpts.shuf = e.target.checked; saveOpts(); };
   $('#shufOptChk').onchange = e => { homeOpts.shufOpt = e.target.checked; saveOpts(); };
+  $('#examBtn').onclick = () => { if (!saved || confirm('Bỏ bài đang thi dở và bắt đầu đề mới?')) startExam(); };
+  const er = $('#examResume'); if (er) er.onclick = resumeExam;
   $('#rndBtn').onclick = () => {
     let pool = ALL.filter(q => homeOpts.secs.includes(q.sec));
     if (!pool.length) return alert('Hãy chọn ít nhất một chủ đề.');
@@ -321,11 +346,57 @@ function renderHome(){
   $('#resetBtn').onclick = () => { if (confirm('Xoá toàn bộ tiến độ làm bài?')) { stats = {}; saveStats(); renderHome(); } };
 }
 
+// ---------- mock exam ----------
+// [section, blueprint weight %, questions out of 90]. 25% and 15% of 90 are 22.5 and 13.5, rounded to 23 and 13.
+const EXAM = {n: 90, minutes: 120, parts: [['ipconn', 25, 23], ['fund', 20, 18], ['access', 20, 18], ['sec', 15, 13], ['ipsvc', 10, 9], ['auto', 10, 9]]};
+const SEC = Object.fromEntries(DATA.map(s => [s.id, s]));
+let examTimer = null;
+const inExam = () => !!(session && session.exam && !session.exam.done);
+const fmtTime = ms => { const t = Math.max(0, Math.round(ms / 1000)); return `${t / 3600 | 0}:${String(t / 60 % 60 | 0).padStart(2, '0')}:${String(t % 60).padStart(2, '0')}`; };
+const examPicked = S => S.list.filter(q => (S.picks[q.id] || []).length).length;
+// The running exam is saved so a reload or closed tab does not lose it; the clock keeps running meanwhile.
+function saveExam(){
+  const S = session;
+  store.set('exam', {ids: S.list.map(q => q.id), order: S.order, picks: S.picks, i: S.i, startAt: S.exam.startAt, endAt: S.exam.endAt});
+}
+function startExam(){
+  const list = shuffle(EXAM.parts.flatMap(([id,, n]) => shuffle(SEC[id].questions).slice(0, n).map(q => BY_ID[q.id])));
+  const now = Date.now();
+  start(list, 'Thi thử', true, null, {startAt: now, endAt: now + EXAM.minutes * 60000, done: false});
+  saveExam();
+}
+function resumeExam(){
+  const e = store.get('exam', null); if (!e) return renderHome();
+  session = {list: e.ids.map(id => BY_ID[id]).filter(Boolean), title: 'Thi thử', i: e.i || 0, picks: e.picks || {}, checked: {}, order: e.order, shufOpt: true, next: null,
+    exam: {startAt: e.startAt, endAt: e.endAt, done: false}};
+  if (Date.now() >= e.endAt) submitExam(true); else { renderQ(); scrollTo(0, 0); }
+}
+function examTick(){
+  if (!inExam()) { clearInterval(examTimer); examTimer = null; return; }
+  const left = session.exam.endAt - Date.now();
+  if (left <= 0) return submitExam(true);
+  const el = $('#timer'); if (el) { el.textContent = '⏱ ' + fmtTime(left); el.classList.toggle('low', left < 5 * 60000); }
+}
+function submitExam(auto){
+  const S = session, blank = S.list.length - examPicked(S);
+  if (!auto && !confirm('Nộp bài thi?' + (blank ? ` Còn ${blank} câu chưa chọn đáp án.` : ''))) return;
+  S.list.forEach(q => {
+    S.checked[q.id] = true;
+    if (!(S.picks[q.id] || []).length) return;   // left blank: wrong in this exam, but stays "not done" in the library
+    const r = isRight(q), st = stats[q.id] || {c: 0, w: 0};
+    r ? st.c++ : st.w++; st.last = r ? 1 : 0; stats[q.id] = st;
+  });
+  saveStats();
+  Object.assign(S.exam, {done: true, auto: !!auto, blank, usedMs: Math.min(Date.now(), S.exam.endAt) - S.exam.startAt});
+  store.set('exam', null);
+  renderResult(); scrollTo(0, 0);
+}
+
 // ---------- quiz ----------
-function start(list, title, shufOpt = false, next = null){
+function start(list, title, shufOpt = false, next = null, exam = null){
   const order = {};
   list.forEach(q => { const keys = q.options.map(o => o.key); order[q.id] = shufOpt && canShuffle(q) ? shuffle(keys) : keys; });
-  session = {list, title, i: 0, picks: {}, checked: {}, order, shufOpt, next};
+  session = {list, title, i: 0, picks: {}, checked: {}, order, shufOpt, next, exam};
   renderQ(); scrollTo(0, 0);
 }
 
@@ -344,6 +415,7 @@ function renderQ(){
   const multi = need(q) > 1;
   const ans = q.answer;
   const right = checked && ans.length && ans.length === picked.length && ans.every(k => picked.includes(k));
+  const exam = inExam(), reviewing = !!(S.exam && S.exam.done);
   const answered = Object.keys(S.checked).length;
   const correct = S.list.filter(x => S.checked[x.id] && isRight(x)).length;
 
@@ -359,10 +431,10 @@ function renderQ(){
   app.innerHTML = `
     <div class="prog"><i style="width:${(S.i + 1) / S.list.length * 100}%"></i></div>
     <div class="qhead">
-      <button class="btn" id="back">← ${search ? 'Kết quả tìm' : 'Trang chủ'}</button>
+      <button class="btn" id="back">← ${reviewing ? 'Kết quả thi' : search ? 'Kết quả tìm' : 'Trang chủ'}</button>
       <span>${esc(S.title)} · <b>Câu ${S.i + 1}/${S.list.length}</b></span>
       <span class="sp"></span>
-      <span>✔ ${correct}/${answered}</span>
+      ${exam ? `<span class="timer" id="timer"></span>` : `<span>✔ ${correct}/${answered}</span>`}
     </div>
     <div class="card">
       <div class="muted" style="font-size:13px;margin-bottom:8px">${esc(q.secTitle)} · ${qLabel(q)}</div>
@@ -382,25 +454,27 @@ function renderQ(){
       <div class="nav">
         <button class="btn" id="prev" ${S.i ? '' : 'disabled'}>← Trước</button>
         <span class="sp"></span>
-        ${checked ? '' : `<button class="btn" id="show">Xem đáp án</button>`}
-        ${checked
+        ${exam ? `<button class="btn ${S.i < S.list.length - 1 ? '' : 'primary'}" id="submit">Nộp bài (đã chọn ${examPicked(S)}/${S.list.length})</button>` : checked ? '' : `<button class="btn" id="show">Xem đáp án</button>`}
+        ${exam ? (S.i < S.list.length - 1 ? `<button class="btn primary" id="next">Câu tiếp →</button>` : '') : checked
           ? (S.i < S.list.length - 1 ? `<button class="btn primary" id="next">Câu tiếp →</button>` : `<button class="btn primary" id="finish">Xem kết quả</button>`)
           : `<button class="btn primary" id="check" ${picked.length ? '' : 'disabled'}>Kiểm tra</button>`}
       </div>
     </div>
     <div class="dots">${S.list.map((x, i) => {
-      const c = S.checked[x.id] ? (isRight(x) ? 'ok' : 'bad') : '';
+      const c = S.checked[x.id] ? (isRight(x) ? 'ok' : 'bad') : exam && (S.picks[x.id] || []).length ? 'sel' : '';
       return `<button class="${c} ${i === S.i ? 'cur' : ''}" data-i="${i}">${i + 1}</button>`; }).join('')}</div>`;
 
   fillTranslations(app);
-  $('#back').onclick = () => search ? renderSearch() : renderHome();
+  $('#back').onclick = () => reviewing ? renderResult() : search ? renderSearch() : renderHome();
+  const sb = $('#submit'); if (sb) sb.onclick = () => submitExam(false);
+  if (exam) { if (!examTimer) examTimer = setInterval(examTick, 500); examTick(); }
   $('#prev').onclick = () => go(-1);
   const n = $('#next'); if (n) n.onclick = () => go(1);
   const f = $('#finish'); if (f) f.onclick = renderResult;
   const c = $('#check'); if (c) c.onclick = check;
   const sh = $('#show'); if (sh) sh.onclick = () => { S.picks[q.id] = S.picks[q.id] || []; check(true); };
   app.querySelectorAll('.opt').forEach(b => b.onclick = () => pick(b.dataset.k));
-  app.querySelectorAll('.dots button').forEach(b => b.onclick = () => { S.i = +b.dataset.i; renderQ(); });
+  app.querySelectorAll('.dots button').forEach(b => b.onclick = () => { S.i = +b.dataset.i; if (exam) saveExam(); renderQ(); });
 }
 
 function isRight(q){
@@ -414,6 +488,7 @@ function pick(k){
   if (need(q) > 1) { p = p.includes(k) ? p.filter(x => x !== k) : [...p, k]; if (p.length > need(q)) p = p.slice(1); }
   else p = [k];
   S.picks[q.id] = p;
+  if (inExam()) { saveExam(); return renderQ(); }   // exam: no feedback until the paper is handed in
   // auto-check single-answer questions for speed
   if (need(q) === 1) check(); else renderQ();
 }
@@ -429,25 +504,34 @@ function check(){
 function go(d){
   const S = session; const j = S.i + d;
   if (j < 0 || j >= S.list.length) return;
-  S.i = j; renderQ(); scrollTo(0, 0);
+  S.i = j; if (inExam()) saveExam(); renderQ(); scrollTo(0, 0);
 }
 function renderResult(){
   const S = session;
   const ok = S.list.filter(q => S.checked[q.id] && isRight(q)).length;
   const wrong = S.list.filter(q => S.checked[q.id] && !isRight(q));
   const pct = Math.round(ok / S.list.length * 100);
+  const ex = S.exam;
+  const examHTML = !ex ? '' : `
+    <div class="muted" style="margin-top:6px">Thời gian làm bài ${fmtTime(ex.usedMs)} / ${fmtTime(EXAM.minutes * 60000)}${ex.auto ? ' · hết giờ, bài được nộp tự động' : ''}${ex.blank ? ` · ${ex.blank} câu bỏ trống (tính sai)` : ''}</div>
+    <table class="extbl"><tr><th>Chủ đề</th><th>Trọng số</th><th>Đúng</th><th>Tỉ lệ</th></tr>
+    ${EXAM.parts.map(([id, w]) => { const qs = S.list.filter(q => q.sec === id), k = qs.filter(q => isRight(q)).length;
+      return `<tr><td>${esc(SEC[id].title)}</td><td>${w}%</td><td>${k}/${qs.length}</td><td>${Math.round(k / qs.length * 100)}%</td></tr>`; }).join('')}
+    <tr class="sum"><td>Tổng</td><td>100%</td><td>${ok}/${S.list.length}</td><td>${pct}%</td></tr></table>`;
   app.innerHTML = `<div class="card" style="text-align:center">
     <div class="muted">${esc(S.title)} — Kết quả</div>
     <div class="big" style="color:${pct >= 82 ? 'var(--ok)' : 'var(--bad)'}">${ok}/${S.list.length} · ${pct}%</div>
-    <div class="muted">${pct >= 82 ? 'Tốt lắm — đạt mức điểm đỗ tham khảo (~82%).' : 'Chưa đạt mức tham khảo ~82%, ôn lại các câu sai nhé.'}</div>
+    <div class="muted">${pct >= 82 ? 'Tốt lắm — đạt mức điểm đỗ tham khảo (~82%).' : 'Chưa đạt mức tham khảo ~82%, ôn lại các câu sai nhé.'}</div>${examHTML}
     <div class="row" style="justify-content:center;margin-top:16px">
       ${wrong.length ? `<button class="btn primary" id="redo">Làm lại ${wrong.length} câu sai</button>` : ''}
       ${S.next ? `<button class="btn ${wrong.length ? '' : 'primary'}" id="nextPart">${esc(S.next.label)}</button>` : ''}
-      <button class="btn" id="again">Làm lại từ đầu</button>
+      ${ex ? `<button class="btn" id="review">Xem lại bài làm</button>` : ''}
+      <button class="btn" id="again">${ex ? 'Thi đề mới' : 'Làm lại từ đầu'}</button>
       <button class="btn" id="homeB">Trang chủ</button>
     </div></div>`;
   const r = $('#redo'); if (r) r.onclick = () => start(shuffle(wrong), S.title + ' · câu sai', true);
-  $('#again').onclick = () => start(S.list, S.title, S.shufOpt, S.next);
+  $('#again').onclick = () => ex ? startExam() : start(S.list, S.title, S.shufOpt, S.next);
+  const rv = $('#review'); if (rv) rv.onclick = () => { S.i = 0; renderQ(); scrollTo(0, 0); };
   const np = $('#nextPart'); if (np) np.onclick = S.next.go;
   $('#homeB').onclick = renderHome;
   if (search) { $('#homeB').textContent = 'Kết quả tìm'; $('#homeB').onclick = renderSearch; }
